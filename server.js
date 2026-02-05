@@ -33,8 +33,11 @@ app.post('/api/register', async (req, res) => {
         const hashedPassword = await bcrypt.hash(password, 10);
         const userId = await db.createUser(username, hashedPassword, role);
         
-        console.log('New user registered:', { id: userId, username, role });
-        res.status(201).json({ message: 'User registered successfully' });
+        console.log('New user registered:', { id: userId, username, role, verified: false });
+        res.status(201).json({ 
+            message: 'User registered successfully. Please wait for admin verification before logging in.',
+            requiresVerification: role === 'user'
+        });
     } catch (error) {
         console.error('Registration error:', error);
         res.status(500).json({ message: error.message || 'Registration failed' });
@@ -66,6 +69,15 @@ app.post('/api/login', async (req, res) => {
             return res.status(401).json({ message: 'Invalid username or password' });
         }
 
+        // Check if account is verified (skip for admin accounts)
+        if (user.role !== 'admin' && !user.is_verified) {
+            console.log('Account not verified');
+            return res.status(403).json({ 
+                message: 'Your account is not verified by the admin. Please wait until it is verified.',
+                verified: false
+            });
+        }
+
         // Generate JWT token
         const token = jwt.sign({ id: user.id, username: user.username, role: user.role }, secretKey, { expiresIn: '1h' });
         
@@ -79,7 +91,8 @@ app.post('/api/login', async (req, res) => {
             user: {
                 id: user.id,
                 username: user.username,
-                role: user.role
+                role: user.role,
+                is_verified: user.is_verified
             },
             redirectUrl,
             isAdmin: user.role === 'admin',
@@ -119,6 +132,58 @@ app.get('/api/admin/dashboard', authenticateToken, authorizateRoles(['admin']), 
     } catch (error) {
         console.error('Admin dashboard error:', error);
         res.status(500).json({ message: 'Failed to load dashboard' });
+    }
+});
+
+// Admin accounts management endpoints
+app.get('/api/admin/accounts', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const accounts = await db.getAllUsersWithVerification();
+        res.json(accounts);
+    } catch (error) {
+        console.error('Admin accounts error:', error);
+        res.status(500).json({ message: 'Failed to get accounts' });
+    }
+});
+
+app.put('/api/admin/accounts/:id', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const accountId = req.params.id;
+        const { username, role, is_verified } = req.body;
+        
+        if (!username || !role || is_verified === undefined) {
+            return res.status(400).json({ message: 'Username, role, and verification status are required' });
+        }
+        
+        const updated = await db.updateUserAccount(accountId, username, role, is_verified);
+        
+        if (updated) {
+            res.json({ 
+                message: 'Account updated successfully',
+                account: { id: accountId, username, role, is_verified }
+            });
+        } else {
+            res.status(404).json({ message: 'Account not found' });
+        }
+    } catch (error) {
+        console.error('Account update error:', error);
+        res.status(500).json({ message: error.message || 'Failed to update account' });
+    }
+});
+
+app.delete('/api/admin/accounts/:id', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const accountId = req.params.id;
+        const deleted = await db.deleteUserAccount(accountId);
+        
+        if (deleted) {
+            res.json({ message: 'Account deleted successfully' });
+        } else {
+            res.status(404).json({ message: 'Account not found' });
+        }
+    } catch (error) {
+        console.error('Account deletion error:', error);
+        res.status(500).json({ message: 'Failed to delete account' });
     }
 });
 
@@ -231,7 +296,7 @@ app.put('/api/employees/:id', authenticateToken, authorizateRoles(['admin']), as
 });
 
 
-app.get('/api/employees', authenticateToken, async (req, res) => {
+app.get('/api/employees', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
     try {
         const user = await db.findUserById(req.user.id);
         if (!user) {
@@ -244,7 +309,7 @@ app.get('/api/employees', authenticateToken, async (req, res) => {
     }
 });
 
-app.get('/api/employees/edit/:id', authenticateToken, async (req, res) => {
+app.get('/api/employees/edit/:id', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
     try {
         const user = await db.findUserById(req.user.id);
         if (!user) {
@@ -258,6 +323,273 @@ app.get('/api/employees/edit/:id', authenticateToken, async (req, res) => {
 });
 
 
+
+
+
+
+//deparatments
+app.get('/api/departments', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const departments = await db.getAllDepartments();
+        res.json({ 
+            message: 'Departments retrieved successfully',
+            totalDepartments: departments.length,
+            departments: departments
+        });
+    }
+    catch (error) {
+        console.error('Departments error:', error);
+        res.status(500).json({ message: 'Failed to get departments' });
+    }
+
+});
+
+
+app.post('/api/register/department', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const { name, description } = req.body;
+
+        if (!name) {
+            return res.status(400).json({ message: 'Department name is required' });
+        }
+
+        const departmentId = await db.createDepartment(name, description);
+        res.status(201).json({ 
+            message: 'Department created successfully',
+            department: {
+                id: departmentId,
+                name: name,
+                description: description || ''
+            }
+        });
+    }
+    catch (error) {
+        console.error('Department creation error:', error);
+        res.status(500).json({ message: error.message || 'Failed to create department' });
+    }
+});
+
+app.get('/api/departments/:id', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const department = await db.getDepartmentById(req.params.id);
+        if (department) {
+            res.json({ department });
+        } else {
+            res.status(404).json({ message: 'Department not found' });
+        }
+    }
+    catch (error) {
+        console.error('Department error:', error);
+        res.status(500).json({ message: 'Failed to get department' });
+    }
+});
+
+app.put('/api/departments/update/:id', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const { name, description } = req.body;
+
+        if (!name) {
+            return res.status(400).json({ message: 'Department name is required' });
+        }
+
+        const updated = await db.updateDepartment(req.params.id, name, description);
+        
+        if (updated) {
+            res.json({ 
+                message: 'Department updated successfully',
+                department: { id: req.params.id, name, description }
+            });
+        } else {
+            res.status(404).json({ message: 'Department not found' });
+        }
+    }
+    catch (error) {
+        console.error('Department update error:', error);
+        res.status(500).json({ message: error.message || 'Failed to update department' });
+    }
+});
+
+
+app.delete('/api/departments/delete/:id', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const deleted = await db.deleteDepartment(req.params.id);
+        
+        if (deleted) {
+            res.json({ message: 'Department deleted successfully' });
+        } else {
+            res.status(404).json({ message: 'Department not found' });
+        }
+    }
+    catch (error) {
+        console.error('Department deletion error:', error);
+        res.status(500).json({ message: error.message || 'Failed to delete department' });
+    }
+});
+
+
+//Request API
+
+app.get('/api/requests', authenticateToken, async (req, res) => {
+    try {
+        let requests;
+        if (req.user.role === 'admin') {
+            requests = await db.getAllRequests();
+        } else {
+            requests = await db.fetchAllRequestsByUser(req.user.id);
+        }
+        
+        // Convert database column names to frontend format
+        const formattedRequests = requests.map(req => ({
+            id: req.id,
+            userId: req.user_id,
+            requestType: req.request_type,
+            purpose: req.purpose,
+            status: req.status,
+            created_at: req.created_at
+        }));
+        
+        res.json(formattedRequests);
+    }
+    catch (error) {
+        console.error('Requests error:', error);
+        res.status(500).json({ message: 'Failed to get requests' });
+    }
+});
+
+app.get('/api/requests/:id', authenticateToken, authorizateRoles(['user']), async (req, res) => {
+    try {
+        const request = await db.getRequestById(req.params.id);
+        if (request) {
+            res.json({ request });
+        } else {
+            res.status(404).json({ message: 'Request not found' });
+        }
+    }
+    catch (error) {
+        console.error('Request error:', error);
+        res.status(500).json({ message: 'Failed to get request' });
+    }
+});
+
+
+app.post('/api/requests/register', authenticateToken, authorizateRoles(['user']), async (req, res) => {
+    try {
+        const { userId, requestType, purpose } = req.body;
+
+        if (!userId || !requestType || !purpose) {
+            return res.status(400).json({ message: 'User ID, request type, and purpose are required' });
+        }
+
+        const requestId = await db.createRequest(userId, requestType, purpose);
+        res.status(201).json({ 
+            message: 'Request created successfully',
+            request: {
+                id: requestId,
+                userId: userId,
+                requestType: requestType,
+                purpose: purpose
+            }
+        });
+    }
+    catch (error) {
+        console.error('Request creation error:', error);
+        res.status(500).json({ message: error.message || 'Failed to create request' });
+    }
+});
+
+app.delete('/api/requests/:id', authenticateToken, authorizateRoles(['user']), async (req, res) => {
+    try {
+        const deleted = await db.deleteRequest(req.params.id);
+        
+        if (deleted) {
+            res.json({ message: 'Request deleted successfully' });
+        } else {
+            res.status(404).json({ message: 'Request not found' });
+        }
+    }
+    catch (error) {
+        console.error('Request deletion error:', error);
+        res.status(500).json({ message: 'Failed to delete request' });
+    }
+});
+
+// Admin-specific endpoint to get all requests with user details
+app.get('/api/admin/requests', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const requests = await db.getAllRequestsWithUserDetails();
+        
+        // Convert database column names to frontend format
+        const formattedRequests = requests.map(req => ({
+            id: req.id,
+            userId: req.user_id,
+            username: req.username,
+            requestType: req.request_type,
+            purpose: req.purpose,
+            status: req.status,
+            created_at: req.created_at
+        }));
+        
+        res.json(formattedRequests);
+    }
+    catch (error) {
+        console.error('Admin requests error:', error);
+        res.status(500).json({ message: 'Failed to get requests' });
+    }
+});
+
+// Admin endpoint to update request status
+app.put('/api/admin/requests/:id/status', authenticateToken, authorizateRoles(['admin']), async (req, res) => {
+    try {
+        const requestId = req.params.id;
+        const { status } = req.body;
+        
+        if (!status || !['pending', 'approved', 'rejected', 'cancelled'].includes(status)) {
+            return res.status(400).json({ message: 'Valid status is required (pending, approved, rejected, cancelled)' });
+        }
+        
+        const updated = await db.updateRequestStatus(requestId, status);
+        
+        if (updated) {
+            res.json({ 
+                message: 'Request status updated successfully',
+                requestId: requestId,
+                status: status
+            });
+        } else {
+            res.status(404).json({ message: 'Request not found' });
+        }
+    }
+    catch (error) {
+        console.error('Status update error:', error);
+        res.status(500).json({ message: error.message || 'Failed to update status' });
+    }
+});
+
+app.put('/api/requests/:id', authenticateToken, authorizateRoles(['user']), async (req, res) => {
+    try {
+        const requestId = req.params.id;
+        const { userId, requestType, purpose } = req.body;        
+        
+        if (!userId || !requestType || !purpose) {
+            return res.status(400).json({ message: 'User ID, request type, and purpose are required' });
+        }
+        
+        const updated = await db.updateRequest(requestId, userId, requestType, purpose);
+        
+        if (updated) {
+            res.json({ 
+                message: 'Request updated successfully',
+                request: { id: requestId, userId, requestType, purpose }
+            });
+        } else {
+            res.status(404).json({ message: 'Request not found' });
+        }
+    }
+    catch (error) {
+        console.error('Request update error:', error);
+        res.status(500).json({ message: 'Failed to update request' });
+    }
+});
 
 
 
